@@ -96,6 +96,7 @@ say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
 fail() { warn "$*"; FAILED+=("$*"); }
 px()   { awk -v v="$1" -v s="${TEXT_SCALE:-1}" 'BEGIN { if (s < 1) s = 1; if (s > 2) s = 2; printf "%d", v * s + 0.5 }'; }
+home_free_mb() { df -Pm "$HOME" | awk 'NR==2{print $4}'; }   # 1337 homes are a ~5 GB quota: a full one breaks the session
 
 # ---------------------------------------------------------------- extensions
 add_extension_to_enabled() {   # $1 = uuid
@@ -191,7 +192,7 @@ import sys
 p = sys.argv[1]
 s = open(p).read()
 MARK = '// ios-setup fix'
-if MARK in s:
+if MARK in s or '_animSeq' not in s:   # older versions (GNOME 42) open without animation: no bug
     sys.exit(0)
 old = "      this._animSeq = null;\n      this._layout();\n"
 new = ("      this._animSeq = null;\n"
@@ -218,6 +219,11 @@ install_weather_app() {
   if weather_app_installed; then say "GNOME Weather already installed"; return; fi
   if ! command -v flatpak >/dev/null; then
     fail "GNOME Weather is missing and flatpak is not installed: Weather O'Clock stays empty"; return
+  fi
+  local free
+  free="$(home_free_mb)"
+  if [ -n "$free" ] && [ "$free" -lt 600 ]; then
+    fail "GNOME Weather needs about 600 MB free in home (you have $free MB): skipped, Weather O'Clock stays empty"; return
   fi
   flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
     || { fail "could not add Flathub: Weather O'Clock stays empty"; return; }
@@ -282,6 +288,9 @@ fetch_walls() {   # $1 = dark | light, rest = image URLs; skips pictures already
   for url in "$@"; do
     name="${url##*/}"; name="${name//%20/-}"; name="${name%.*}.jpg"
     [ -s "$dir/$name" ] && continue
+    if [ "$(home_free_mb)" -lt 50 ] 2>/dev/null; then
+      fail "home is almost full: stopped downloading $1 wallpapers"; break
+    fi
     say "Downloading wallpaper $name"
     if curl -fsSL -o "$TMP/wall-src" "$url"; then
       { to_4k "$TMP/wall-src" "$dir/$name.part" 2>/dev/null || cp "$TMP/wall-src" "$dir/$name.part"; } \
@@ -710,10 +719,13 @@ fi
 # ---------------------------------------------------------------- full install
 make_tmp
 
-free_mb=$(df -Pm "$HOME" | awk 'NR==2{print $4}')
+# theme + icons are the big downloads (~120 MB); once they are there a re-run needs little
+need_mb=30
+{ [ -d "$THEMES/WhiteSur-Dark" ] && [ -d "$THEMES/WhiteSur-Light" ] && [ -d "$ICONS/WhiteSur-dark" ]; } || need_mb=200
+free_mb=$(home_free_mb)
 say "Free space in home: ${free_mb:-?} MB"
-if [ -n "$free_mb" ] && [ "$free_mb" -lt 200 ]; then
-  warn "Need about 200 MB free in home. Free some space first."; exit 1
+if [ -n "$free_mb" ] && [ "$free_mb" -lt "$need_mb" ]; then
+  warn "Need about $need_mb MB free in home. Free some space first."; exit 1
 fi
 
 # 1. backup (only the first time, so restore always goes back to the original look)
@@ -825,7 +837,9 @@ install_extension "$RC"
 install_extension 'compiz-alike-magic-lamp-effect@hermes83.github.com'   # "genie" minimize, like macOS
 install_extension "$SL"                                                  # Spotlight-style search
 patch_search_light
-install_extension 'quick-settings-tweaks@qwreey'                         # Control Center: media + notifications
+if [ "$SHELL_VER" -ge 43 ]; then                                         # GNOME 42 has no Quick Settings menu
+  install_extension 'quick-settings-tweaks@qwreey'                       # Control Center: media + notifications
+fi
 install_weather_app                                                      # Weather O'Clock needs it
 install_extension 'weatheroclock@CleoMenezesJr.github.io'                # weather next to the clock
 
